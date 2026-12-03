@@ -112,17 +112,42 @@ jobs:
             export skia_arch=x64
           fi
 
+          # Windows only: enable IME (CJK input method) support.
+          # laf declares this option inside an `if(WIN32)` block and it
+          # defaults to OFF, so Aseprite builds without it silently drop
+          # imm32 and Chinese/Japanese/Korean input doesn't work at all.
+          ime_opt=""
+          if [[ "${{ runner.os }}" == "Windows" ]] ; then
+            ime_opt="-DLAF_WITH_IME=ON"
+          fi
+
           cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=10.9 \
             -DENABLE_TESTS=OFF \
             -DENABLE_I18N_STRINGS=ON \
             -DENABLE_SCRIPTING=$enable_scripting \
             -DENABLE_CCACHE=$enable_ccache \
             -DLAF_BACKEND=$laf_backend \
+            $ime_opt \
             -DSKIA_DIR=$(realpath skia) \
             -DOPENSSL_USE_STATIC_LIBS=ON \
             -DSKIA_LIBRARY_DIR=$(realpath skia/out/Release-$skia_arch)
+
+      - name: Verify IME support (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: aseprite/build
+        run: |
+          # Fail the build loudly if the IME option silently didn't take
+          # effect, so a broken build never gets published.
+          if ! grep -q 'LAF_WITH_IME:BOOL=ON' CMakeCache.txt ; then
+            echo "ERROR: LAF_WITH_IME is not ON in CMakeCache.txt" >&2
+            grep -i 'ime' CMakeCache.txt >&2 || true
+            exit 1
+          fi
+          echo "CMakeCache confirms LAF_WITH_IME=ON"
+
       - name: Compiling
         shell: bash
         working-directory: aseprite
@@ -166,6 +191,23 @@ jobs:
         working-directory: aseprite/build/bin
         shell: bash
         run: bash "$GITHUB_WORKSPACE/.github/scripts/verify-linux.sh"
+      - name: Verify Windows IME import
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: aseprite/build/bin
+        run: |
+          # dumpbin ships with the MSVC toolset that ilammy/msvc-dev-cmd set up.
+          # Use -imports (not /imports): Git Bash would mangle a leading slash
+          # into a Windows path.
+          dumpbin -imports aseprite.exe > imports.txt || {
+            echo "dumpbin failed" >&2; exit 1; }
+          if ! grep -qi 'imm32' imports.txt ; then
+            echo "ERROR: aseprite.exe does not import imm32.dll, IME is missing" >&2
+            exit 1
+          fi
+          echo "OK: aseprite.exe imports imm32.dll (IME enabled)"
+          grep -i 'imm32' imports.txt
+          rm -f imports.txt
       - name: Create ZIP archive
         if: runner.os != 'macOS'
         working-directory: aseprite/build/bin
